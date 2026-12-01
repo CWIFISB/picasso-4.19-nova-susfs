@@ -1,0 +1,69 @@
+name: Picasso existing port - reference and latest Nova
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: picasso-existing-rebuild
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [reference, latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev libncurses-dev curl git patch xz-utils zstd cpio rsync file lz4 device-tree-compiler gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+      - name: Build existing picasso device route
+        run: python3 -u ci/build-existing.py --lane '${{ matrix.lane }}'
+      - name: Show failure evidence
+        if: failure()
+        run: |
+          for log in output/${{ matrix.lane }}/build.log output/${{ matrix.lane }}/packaging.log; do
+            if [ -f "$log" ]; then tail -n 100 "$log"; fi
+          done
+      - name: Preserve image and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: picasso-${{ matrix.lane }}-${{ github.run_id }}
+          path: output/${{ matrix.lane }}/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: picasso-nova-latest-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: picasso-latest-${{ github.run_id }}
+          path: release
+      - name: Verify build outputs and prepare checksum
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS
+          test "$(stat -c %s boot.img)" = '134217728'
+          sha256sum boot.img > boot.img.sha256
+          cp manifest.json verification-manifest.json
+      - name: Publish directly from runner to Release
+        run: |
+          gh release create "$TAG" release/boot.img release/boot.img.sha256 release/build-manifest.json release/verification-manifest.json --target "$GITHUB_SHA" --title "picasso 4.19.325 - latest Nova builtin-new + SUSFS 2.3.0" --notes-file ci/RELEASE-NOTES.md --prerelease
+          gh release view "$TAG" --json url,assets --jq '{url: .url, assets: [.assets[] | {name, size, url, state}]}'
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '[.assets[] | {name, size, state, digest, browser_download_url}]'

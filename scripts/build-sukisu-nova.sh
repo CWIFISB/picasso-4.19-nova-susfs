@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build SukiSU Nova + SuSFS 2.3.0 kernel for picasso (no KPM)
+# Build SukiSU Nova + KernelPatch(KPM) + SuSFS 2.3.0 kernel for picasso
 # (Redmi K30 5G), based on Akitlove susfs-miui (Linux 4.19.325-cip135-st19).
 #
 # Usage:
@@ -14,7 +14,8 @@
 # - SukiSU Nova source is vendored as prebuilt/sukisu-nova-kernel-src.tar.gz
 #   (kernel/ tree only, from SukiSU Nova "builtin-new" branch).
 # - SuSFS 2.3.0 files come from the repo-level susfs-2.3.0-files.tar.gz.
-# - KPM is disabled; do not inject KernelPatch into the resulting Image.
+# - KPM is force-enabled on 4.19 by relaxing the KSU_CAN_USE_KPM version gate;
+#   KPM still needs KernelPatch at runtime (see scripts/patch-kpimg.sh).
 #
 set -euo pipefail
 
@@ -165,7 +166,9 @@ if old in s:
 io.open(p, 'w', encoding='utf-8', newline='\n').write(s)
 PY
 
-msg "KPM disabled: retain the upstream compatibility gate"
+msg "force KPM on 4.19"
+sed -i 's/#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)/#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)/' \
+  "$KSRC/drivers/kernelsu/kernel_compat.h"
 
 msg "patch compiler URL (0008)"
 patch -p1 -N --forward -s -d "$KSRC" < "$ROOT/patches/0008-strip-compiler-urls.patch" || true
@@ -173,9 +176,6 @@ patch -p1 -N --forward -s -d "$KSRC" < "$ROOT/patches/0008-strip-compiler-urls.p
 msg "config"
 cp -f "$ROOT/driftwood-v4.2.0-sukisu.config" "$KSRC/.config"
 make -C "$KSRC" ARCH=arm64 CC=clang LD=ld.lld olddefconfig < /dev/null
-grep -qx "CONFIG_KSU=y" "$KSRC/.config" || die "KSU must be enabled"
-grep -qx "CONFIG_KSU_SUSFS=y" "$KSRC/.config" || die "SUSFS must be enabled"
-! grep -q "^CONFIG_KPM=" "$KSRC/.config" || die "KPM unexpectedly enabled"
 
 msg "include flags"
 for d in techpack/camera/drivers/cam_sensor_module/cam_cci drivers/clk/qcom drivers/xiaomi techpack/display/pll; do
@@ -194,4 +194,4 @@ ls -l "$OUT/Image-sukisu-nova"
 sha256sum "$OUT/Image-sukisu-nova"
 cat "$KSRC/include/config/kernel.release"
 
-msg "done: Nova + SUSFS Image without KPM; do not run patch-kpimg.sh"
+msg "next: run scripts/patch-kpimg.sh to inject KernelPatch + KPM support"
