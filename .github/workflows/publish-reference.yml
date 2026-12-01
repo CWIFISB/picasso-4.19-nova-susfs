@@ -1,0 +1,56 @@
+name: Publish verified Picasso reference image
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-picasso-reference-46543940954
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: picasso-nova-reference-46543940954
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: picasso-reference-46543940954
+          run-id: 46543940954
+          github-token: ${{ github.token }}
+          path: reference
+      - name: Verify reference identity and packaging
+        run: |
+          cd reference
+          sha256sum -c SHA256SUMS
+          echo '441d309f4d2afb98514488b51b6ed938af365bdb77b1cd61ecb7be5595355386  boot.img' | sha256sum -c -
+          test "$(stat -c %s boot.img)" = '134217728'
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          b=json.loads(Path('build-manifest.json').read_text())
+          v=json.loads(Path('manifest.json').read_text())
+          assert b['lane']=='reference'
+          assert b['reference_nova_archive_sha256']=='cab317bb5c3ede5c7ff655c02b654964bfa25337448e00755e8c8ce00e8cd080'
+          assert b['susfs_version']=='v2.3.0'
+          assert b['outputs']['boot.img']['sha256']=='441d309f4d2afb98514488b51b6ed938af365bdb77b1cd61ecb7be5595355386'
+          assert all(value=='PASS' for value in v['verification'].values())
+          print('REFERENCE_IDENTITY_AND_VERIFICATION_PASS')
+          PY
+          sha256sum boot.img > boot.img.sha256
+          cp manifest.json verification-manifest.json
+      - name: Publish reference as separate Release
+        run: |
+          cat > notes.md <<'EOF'
+          Reference rebuild of acgmnc/BakaSU-Redmi-K30-5G-Driftwood sukisu-nova at 0a61b07448051d4cad2f871ca7441504263a5c81.
+          Kernel: 4.19.325-cip135-st19-Driftwood-V4.2.0; SUSFS v2.3.0.
+          Uses the author's vendored Nova archive and original device configuration and build script. This is the reference version, NOT the latest official Nova source snapshot.
+          Successful build run: 46543940954, reference lane. Image SHA-256: 441d309f4d2afb98514488b51b6ed938af365bdb77b1cd61ecb7be5595355386.
+          Original user-provided official ramdisk/DTB preserved; official AVB verification passed.
+          Not boot-tested on the user's Redmi K30i MIUI Android 12. Author's ROM evidence covers HyperOS Android 14/17. Successful compilation and packaging do not establish successful device boot.
+          EOF
+          gh release create "$TAG" reference/boot.img reference/boot.img.sha256 reference/build-manifest.json reference/verification-manifest.json --target 4f21f0b3948e3d8abbb1bc8573f4eb7833f2f628 --title 'picasso 4.19.325 - reference Nova + SUSFS 2.3.0' --notes-file notes.md --prerelease
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '[.assets[] | {name,size,state,digest,browser_download_url}]'
